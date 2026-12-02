@@ -37,7 +37,7 @@
  * @return Pointer to format array
  */
 WINPR_ATTR_NODISCARD
-static const CAM_MEDIA_FORMAT_INFO* getSupportedFormats(size_t* pCount)
+static const CAM_MEDIA_FORMAT_INFO* getSupportedFormats(size_t* pCount, BOOL h264Source)
 {
 	WINPR_ASSERT(pCount);
 
@@ -46,12 +46,14 @@ static const CAM_MEDIA_FORMAT_INFO* getSupportedFormats(size_t* pCount)
 		                                   CAM_MEDIA_FORMAT_I420, CAM_MEDIA_FORMAT_RGB24,
 		                                   CAM_MEDIA_FORMAT_RGB32 };
 
+	/* two lists: with the H.264 of the camera itself, and without it (h264:off) */
 	static CAM_MEDIA_FORMAT_INFO
-	    formats[ARRAYSIZE(available) * ARRAYSIZE(available)]; /* Max possible formats */
-	static size_t count = 0;
-	static BOOL initialized = FALSE;
+	    formats[2][ARRAYSIZE(available) * ARRAYSIZE(available)]; /* Max possible formats */
+	static size_t count[2] = { 0 };
+	static BOOL initialized[2] = { FALSE };
+	const size_t l = h264Source ? 0 : 1;
 
-	if (!initialized)
+	if (!initialized[l])
 	{
 		for (size_t dst = 0; dst < ARRAYSIZE(available); dst++)
 		{
@@ -60,18 +62,20 @@ static const CAM_MEDIA_FORMAT_INFO* getSupportedFormats(size_t* pCount)
 			for (size_t src = 0; src < ARRAYSIZE(available); src++)
 			{
 				const CAM_MEDIA_FORMAT srcFormat = available[src];
+				if (!h264Source && (srcFormat == CAM_MEDIA_FORMAT_H264))
+					continue;
 				if (freerdp_video_conversion_supported(ecamToVideoFormat(srcFormat),
 				                                       ecamToVideoFormat(dstFormat)))
 				{
-					formats[count++] = (CAM_MEDIA_FORMAT_INFO){ srcFormat, dstFormat };
+					formats[l][count[l]++] = (CAM_MEDIA_FORMAT_INFO){ srcFormat, dstFormat };
 				}
 			}
 		}
-		initialized = TRUE;
+		initialized[l] = TRUE;
 	}
 
-	*pCount = count;
-	return formats;
+	*pCount = count[l];
+	return formats[l];
 }
 
 /* DecodingRequired describes the transmitted format: compressed H.264 and MJPEG
@@ -366,6 +370,36 @@ static UINT ecam_dev_process_stop_streams_request(CameraDevice* dev,
 	return ecam_channel_send_generic_msg(dev->ecam, hchannel, CAM_MSG_ID_SuccessResponse);
 }
 
+/* The media types above the largest resolution of the options (maxres) are not offered: the server
+ * would pick the largest, more than a small device can capture and encode in time. When the camera
+ * has nothing that small, its smallest stays. */
+static size_t ecam_filter_max_resolution(const CameraPlugin* ecam, CAM_MEDIA_TYPE_DESCRIPTION* types,
+                                         size_t n)
+{
+	WINPR_ASSERT(ecam);
+	if ((ecam->maxWidth == 0) || (ecam->maxHeight == 0) || (n == 0))
+		return n;
+
+	size_t k = 0;
+	for (size_t i = 0; i < n; i++)
+	{
+		if ((types[i].Width <= ecam->maxWidth) && (types[i].Height <= ecam->maxHeight))
+			types[k++] = types[i];
+	}
+	if (k > 0)
+		return k;
+
+	size_t smallest = 0;
+	for (size_t i = 1; i < n; i++)
+	{
+		if (1ull * types[i].Width * types[i].Height <
+		    1ull * types[smallest].Width * types[smallest].Height)
+			smallest = i;
+	}
+	types[0] = types[smallest];
+	return 1;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL media_type_valid(CameraDevice* dev, UINT8 streamIndex,
                              const CAM_MEDIA_TYPE_DESCRIPTION* type)
@@ -377,12 +411,15 @@ static BOOL media_type_valid(CameraDevice* dev, UINT8 streamIndex,
 	size_t nMediaTypes = ARRAYSIZE(supported);
 
 	size_t nSupportedFormats = 0;
-	const CAM_MEDIA_FORMAT_INFO* supportedFormats = getSupportedFormats(&nSupportedFormats);
+	const CAM_MEDIA_FORMAT_INFO* supportedFormats =
+	    getSupportedFormats(&nSupportedFormats, dev->ecam->h264Source);
 	INT16 formatIndex =
 	    dev->ihal->GetMediaTypeDescriptions(dev->ihal, dev->deviceId, streamIndex, supportedFormats,
 	                                        nSupportedFormats, supported, &nMediaTypes);
 	if (formatIndex < 0)
 		return FALSE;
+
+	nMediaTypes = ecam_filter_max_resolution(dev->ecam, supported, nMediaTypes);
 
 	for (size_t x = 0; x < nMediaTypes; x++)
 	{
@@ -449,6 +486,7 @@ static UINT ecam_dev_process_start_streams_request(CameraDevice* dev,
 	 * to be done before calling ecam_encoder_context_init
 	 */
 	stream->currMediaType = mediaType;
+	stream->hwAccel = dev->ecam->hwAccel;
 
 	if (!ecam_encoder_context_init(stream))
 	{
@@ -730,7 +768,8 @@ static UINT ecam_dev_process_media_type_list_request(CameraDevice* dev,
 	}
 
 	size_t nSupportedFormats = 0;
-	const CAM_MEDIA_FORMAT_INFO* supportedFormats = getSupportedFormats(&nSupportedFormats);
+	const CAM_MEDIA_FORMAT_INFO* supportedFormats =
+	    getSupportedFormats(&nSupportedFormats, dev->ecam->h264Source);
 
 	INT16 formatIndex =
 	    dev->ihal->GetMediaTypeDescriptions(dev->ihal, dev->deviceId, streamIndex, supportedFormats,
@@ -744,6 +783,7 @@ static UINT ecam_dev_process_media_type_list_request(CameraDevice* dev,
 	}
 
 	stream->formats = supportedFormats[formatIndex];
+	nMediaTypes = ecam_filter_max_resolution(dev->ecam, mediaTypes, nMediaTypes);
 
 	/* replacing inputFormat with outputFormat in mediaTypes before sending response */
 	for (size_t i = 0; i < nMediaTypes; i++)

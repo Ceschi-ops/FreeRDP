@@ -88,6 +88,7 @@ struct s_FREERDP_VIDEO_CONTEXT
 
 	H264_CONTEXT* h264;
 	BOOL h264Configured;
+	BOOL hwAccel;
 	UINT32 h264Framerate;
 	UINT32 h264Bitrate;
 	UINT32 h264UsageType;
@@ -240,6 +241,19 @@ void freerdp_video_context_free(FREERDP_VIDEO_CONTEXT* context)
 	free(context);
 }
 
+BOOL freerdp_video_context_set_hw_accel(FREERDP_VIDEO_CONTEXT* context, BOOL enable)
+{
+	if (!context)
+		return FALSE;
+
+	if (context->hwAccel != enable)
+	{
+		context->hwAccel = enable;
+		context->h264Configured = FALSE;
+	}
+	return TRUE;
+}
+
 BOOL freerdp_video_context_reconfigure(FREERDP_VIDEO_CONTEXT* context, UINT32 width, UINT32 height,
                                        UINT32 framerate, UINT32 bitrate, UINT32 usageType)
 {
@@ -280,7 +294,7 @@ BOOL freerdp_video_context_reconfigure(FREERDP_VIDEO_CONTEXT* context, UINT32 wi
 	if (!h264_context_set_option(context->h264, H264_CONTEXT_OPTION_QP, 26))
 		goto fail;
 
-	if (!h264_context_set_option(context->h264, H264_CONTEXT_OPTION_HW_ACCEL, FALSE))
+	if (!h264_context_set_option(context->h264, H264_CONTEXT_OPTION_HW_ACCEL, context->hwAccel))
 		goto fail;
 
 	if (!context->h264Configured || (context->width != width) || (context->height != height))
@@ -733,6 +747,13 @@ BOOL freerdp_video_conversion_supported(FREERDP_VIDEO_FORMAT srcFormat,
 	return (srcFormat == FREERDP_VIDEO_FORMAT_NV12) && (dstFormat == FREERDP_VIDEO_FORMAT_H264);
 }
 
+/* the encoders of the platform (MediaCodec, VideoToolbox) are the hardware already */
+BOOL freerdp_video_context_set_hw_accel(FREERDP_VIDEO_CONTEXT* context,
+                                        WINPR_ATTR_UNUSED BOOL enable)
+{
+	return context != nullptr;
+}
+
 BOOL freerdp_video_context_reconfigure(FREERDP_VIDEO_CONTEXT* context, UINT32 width, UINT32 height,
                                        UINT32 framerate, UINT32 bitrate, UINT32 usageType)
 {
@@ -931,6 +952,12 @@ BOOL freerdp_video_conversion_supported(FREERDP_VIDEO_FORMAT srcFormat,
 {
 	if (srcFormat == dstFormat)
 		return TRUE;
+	return FALSE;
+}
+
+BOOL freerdp_video_context_set_hw_accel(WINPR_ATTR_UNUSED FREERDP_VIDEO_CONTEXT* context,
+                                        WINPR_ATTR_UNUSED BOOL enable)
+{
 	return FALSE;
 }
 

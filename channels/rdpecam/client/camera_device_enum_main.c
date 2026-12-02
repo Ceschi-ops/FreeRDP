@@ -540,15 +540,45 @@ static UINT ecam_load_hal_plugin(CameraPlugin* ecam, const char* name, const ADD
  *
  * @return TRUE on success
  */
+/* on|off (also 1|0, true|false); anything else keeps the default */
+WINPR_ATTR_NODISCARD
+static BOOL ecam_option_on(const char* value, BOOL def)
+{
+	if (!value)
+		return def;
+	if ((_stricmp(value, "on") == 0) || (_stricmp(value, "1") == 0) ||
+	    (_stricmp(value, "true") == 0))
+		return TRUE;
+	if ((_stricmp(value, "off") == 0) || (_stricmp(value, "0") == 0) ||
+	    (_stricmp(value, "false") == 0))
+		return FALSE;
+	return def;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL ecam_process_addin_args(CameraPlugin* ecam, const ADDIN_ARGV* args)
 {
 	WINPR_ASSERT(ecam);
 
-	COMMAND_LINE_ARGUMENT_A ecam_args[] = { { "sys", COMMAND_LINE_VALUE_REQUIRED, "<subsystem>",
-		                                      nullptr, nullptr, -1, nullptr, "subsystem" },
-		                                    { nullptr, 0, nullptr, nullptr, nullptr, -1, nullptr,
-		                                      nullptr } };
+	/* sys       the capture subsystem
+	 * h264      offer the H.264 a camera produces itself (on, the default); off: the camera is read
+	 *           in MJPEG or raw and encoded here, where a frame that comes too late can be dropped
+	 *           (the H.264 of the camera cannot drop one: the driver loses the frames it makes while
+	 *           a sample waits, and the stream breaks)
+	 * hwaccel   encode on the hardware (VA-API...) when the build has it (off, the default)
+	 * maxres    the largest resolution offered to the server, <width>x<height>; none: the largest
+	 *           of the camera (the default) */
+	COMMAND_LINE_ARGUMENT_A ecam_args[] = {
+		{ "sys", COMMAND_LINE_VALUE_REQUIRED, "<subsystem>", nullptr, nullptr, -1, nullptr,
+		  "subsystem" },
+		{ "h264", COMMAND_LINE_VALUE_REQUIRED, "<on|off>", nullptr, nullptr, -1, nullptr,
+		  "offer the H.264 of the camera itself" },
+		{ "hwaccel", COMMAND_LINE_VALUE_REQUIRED, "<on|off>", nullptr, nullptr, -1, nullptr,
+		  "encode on the hardware" },
+		{ "maxres", COMMAND_LINE_VALUE_REQUIRED, "<width>x<height>", nullptr, nullptr, -1, nullptr,
+		  "the largest resolution offered" },
+		{ nullptr, 0, nullptr, nullptr, nullptr, -1, nullptr, nullptr }
+	};
 
 	if (!args || (args->argc <= 1))
 		return TRUE;
@@ -566,6 +596,35 @@ static BOOL ecam_process_addin_args(CameraPlugin* ecam, const ADDIN_ARGV* args)
 		/* the value points into args, which outlive the plugin */
 		ecam->subsystem = arg->Value;
 	}
+
+	arg = CommandLineFindArgumentA(ecam_args, "h264");
+	if (arg && (arg->Flags & COMMAND_LINE_VALUE_PRESENT))
+		ecam->h264Source = ecam_option_on(arg->Value, ecam->h264Source);
+
+	arg = CommandLineFindArgumentA(ecam_args, "hwaccel");
+	if (arg && (arg->Flags & COMMAND_LINE_VALUE_PRESENT))
+		ecam->hwAccel = ecam_option_on(arg->Value, ecam->hwAccel);
+
+	arg = CommandLineFindArgumentA(ecam_args, "maxres");
+	if (arg && (arg->Flags & COMMAND_LINE_VALUE_PRESENT))
+	{
+		unsigned w = 0;
+		unsigned h = 0;
+		if ((sscanf(arg->Value, "%ux%u", &w, &h) == 2) && (w > 0) && (h > 0))
+		{
+			ecam->maxWidth = w;
+			ecam->maxHeight = h;
+		}
+		else
+		{
+			ecam->maxWidth = 0;
+			ecam->maxHeight = 0;
+		}
+	}
+
+	WLog_INFO(TAG, "camera options: h264 %s, hwaccel %s, maxres %" PRIu32 "x%" PRIu32,
+	          ecam->h264Source ? "on" : "off", ecam->hwAccel ? "on" : "off", ecam->maxWidth,
+	          ecam->maxHeight);
 	return TRUE;
 }
 
@@ -594,6 +653,8 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE rdpecam_DVCPluginEntry(IDRDYNVC_ENTRY_POINTS*
 	}
 
 	ecam->attached = TRUE;
+	ecam->h264Source = TRUE;
+	ecam->hwAccel = FALSE;
 	ecam->iface.Initialize = ecam_plugin_initialize;
 	ecam->iface.Connected = nullptr; /* server connects to client */
 	ecam->iface.Disconnected = nullptr;

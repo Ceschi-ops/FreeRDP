@@ -74,6 +74,13 @@ typedef struct
 	wHashTable* devices;
 
 	BOOL connected;
+
+	/* options: offer the H.264 a camera produces itself, encode on the hardware */
+	BOOL h264Source;
+	BOOL hwAccel;
+	/* the largest resolution offered to the server, 0 = the largest of the camera */
+	UINT32 maxWidth;
+	UINT32 maxHeight;
 } CameraPlugin;
 
 typedef struct
@@ -101,6 +108,7 @@ typedef struct
 	wStream* sampleRespBuffer;
 
 	FREERDP_VIDEO_CONTEXT* video;
+	BOOL hwAccel;
 } CameraDeviceStream;
 
 /* Internal callback result asking a request-driven HAL to release the capture device. */
